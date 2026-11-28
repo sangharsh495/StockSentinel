@@ -141,12 +141,37 @@ if settings.CORS_ORIGINS:
 
 # Security middleware (added last = runs first): rate limit, API key, path guard, headers
 from app.security import APIKeyMiddleware, PathGuardMiddleware, SecurityHeadersMiddleware, RateLimitMiddleware
+from app.response_cache import ResponseCacheMiddleware
+# innermost: serves recent copies (fewer database wake-ups) and the last good copy when the database is down
+app.add_middleware(ResponseCacheMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(PathGuardMiddleware)
 app.add_middleware(APIKeyMiddleware, api_key=settings.APP_API_KEY)
 app.add_middleware(RateLimitMiddleware, max_requests=120, window_seconds=60)
 if not settings.APP_API_KEY:
     logger.warning("APP_API_KEY is not set: the API is open to anyone with the URL")
+
+
+# ---------------------------------------------------------------------------
+# Database offline (e.g. monthly compute quota used up): a clear 503, not a bare 500
+# ---------------------------------------------------------------------------
+import asyncpg  # noqa: E402
+from fastapi import Request  # noqa: E402
+from fastapi.responses import JSONResponse  # noqa: E402
+
+DB_DOWN = {"detail": "Data is temporarily unavailable: the database is offline. Please try again later.",
+           "reason": "database_unavailable"}
+
+
+async def _database_unavailable(request: Request, exc: Exception):
+    logger.error(f"Database unavailable on {request.url.path}: {type(exc).__name__}: {str(exc)[:200]}")
+    return JSONResponse(status_code=503, content=DB_DOWN, headers={"Retry-After": "600"})
+
+
+import socket  # noqa: E402
+
+for _exc in (asyncpg.PostgresError, asyncpg.InterfaceError, ConnectionError, socket.gaierror, TimeoutError):
+    app.add_exception_handler(_exc, _database_unavailable)
 
 
 # ---------------------------------------------------------------------------
@@ -192,7 +217,11 @@ async def system_status():
         )
     except Exception as e:
         logger.error(f"Error checking DB status: {e}")
-        db = {"status": "DEGRADED", "detail": "Database unreachable; counts unavailable"}
+        quota = "quota" in str(e).lower()
+        db = {"status": "DEGRADED", "detail": "Database unreachable; counts unavailable",
+              "reason": ("Database compute quota for this month is used up (Neon free plan); "
+                         "it resets at the start of the next billing month") if quota
+              else type(e).__name__}
 
     def iso(v):
         return v.isoformat() if hasattr(v, "isoformat") else v

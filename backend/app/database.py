@@ -26,8 +26,11 @@ async def create_pool() -> asyncpg.Pool:
     try:
         _pool = await asyncpg.create_pool(
             dsn=settings.DATABASE_URL,
-            min_size=2,
+            # No idle connections held open: the database (Neon) can only sleep, and stop
+            # using its monthly compute allowance, when nothing is connected.
+            min_size=0,
             max_size=10,
+            max_inactive_connection_lifetime=60,
             command_timeout=30,
             statement_cache_size=0,  # Required for Neon.tech
         )
@@ -122,3 +125,23 @@ async def init_schema():
             filtered = [l for l in lines if "gin_trgm_ops" not in l]
             await conn.execute("\n".join(filtered))
             logger.info("Database schema initialized (without trigram)")
+
+
+def explain_db_error(e: Exception) -> str:
+    """Plain reason for a failed database connection."""
+    if "quota" in str(e).lower():
+        return ("the database's monthly compute quota is used up (Neon free plan). It resets at the start "
+                "of the next billing month; capping compute at 0.25 CU in Neon or upgrading avoids it.")
+    return f"{type(e).__name__}: {str(e)[:200]}"
+
+
+async def unreachable_reason():
+    """None if the database answers, else why not. Leaves no pool open."""
+    try:
+        await create_pool()
+        await fetchval("SELECT 1")
+        return None
+    except Exception as e:
+        return explain_db_error(e)
+    finally:
+        await close_pool()
