@@ -17,7 +17,6 @@ import concurrent.futures
 from typing import Optional
 from datetime import datetime
 from apscheduler.schedulers.background import BackgroundScheduler
-from apscheduler.triggers.interval import IntervalTrigger
 from apscheduler.triggers.cron import CronTrigger
 
 logger = logging.getLogger(__name__)
@@ -308,6 +307,19 @@ def job_live_watch():
     _run_async(_run())
 
 
+def job_news_cycle():
+    """News, then sentiment, then stock impact, back to back in one database wake-up."""
+    job_fetch_news()
+    job_sentiment()
+    job_stock_impact()
+
+
+def job_us_window():
+    """US prices and the index board together."""
+    job_fetch_us()
+    job_fetch_indices()
+
+
 # ---------------------------------------------------------------------------
 # Scheduler factory
 # ---------------------------------------------------------------------------
@@ -331,152 +343,72 @@ def create_scheduler() -> BackgroundScheduler:
         },
     )
 
-    # --- India market hours: NSE/BSE prices every 5 min (9:15 AM - 3:30 PM IST, Mon-Fri) ---
-    scheduler.add_job(
-        job_fetch_nse,
-        _cron(minute="*/5", hour="9-15", day_of_week="mon-fri"),
-        id="nse_stocks",
-        name="NSE Stock Prices",
-    )
+    # The database (Neon free plan) has a monthly compute allowance and sleeps after
+    # 5 idle minutes. Polling around the clock kept it awake 24/7 and used the
+    # whole month by the 24th. So every job runs inside a few "wake windows";
+    # between them nothing touches the database and it can sleep.
+    #   weekdays: market 9:00-15:45, 16:00, 7:00, 18:45-19:00, 20:15, 21:15, 23:00, 2:40-3:00
+    #   weekends: 8:00, 13:00, 18:00, 22:00
+    def add(func, trigger, jid, name, **kw):
+        scheduler.add_job(func, trigger, id=jid, name=name, **kw)
 
-    # --- After close: every NSE company's end-of-day prices (6:45 PM and 9:15 PM IST, Mon-Fri) ---
-    scheduler.add_job(
-        job_nse_eod,
-        _cron(hour="18,21", minute="45,15", day_of_week="mon-fri"),
-        id="nse_eod",
-        name="NSE End-of-day Prices",
-    )
-    # and once at start-up when the stored prices are behind (e.g. after a restart)
-    scheduler.add_job(job_nse_eod, kwargs={"only_if_needed": True}, id="nse_eod_startup",
-                      name="NSE End-of-day Catch-up")
-    # IPO list once at start-up too, so a fresh deploy never shows an old list
-    scheduler.add_job(job_fetch_ipos, id="ipos_startup", name="IPO list at start-up")
+    # --- Market window (Mon-Fri 9:00-15:45 IST) ---
+    add(job_fetch_nse, _cron(minute="*/5", hour="9-15", day_of_week="mon-fri"), "nse_stocks",
+        "NSE live prices")
+    add(job_live_watch, _cron(minute="*/15", hour="9-15", day_of_week="mon-fri"), "live_watch",
+        "Live watchlist tracking")
+    add(job_fetch_indices, _cron(minute="1,16,31,46", hour="9-15", day_of_week="mon-fri"), "indices",
+        "Market indices")
+    add(job_news_cycle, _cron(minute="3,33", hour="9-15", day_of_week="mon-fri"), "news_market",
+        "News, sentiment and impact (market hours)")
+    add(job_fetch_ipos, _cron(hour="10,14", minute="30", day_of_week="mon-fri"), "ipos",
+        "IPO list")
 
-    scheduler.add_job(
-        job_fetch_bse,
-        _cron(hour="18,21", minute="50,20", day_of_week="mon-fri"),
-        id="bse_stocks",
-        name="BSE Stock Prices",
-    )
+    # --- Just after the close (16:00) ---
+    add(job_fetch_indices, _cron(hour="16", minute="0", day_of_week="mon-fri"), "indices_close",
+        "Closing indices")
+    add(job_news_outcomes, _cron(hour="16", minute="2", day_of_week="mon-fri"), "news_outcomes",
+        "News outcome measurement")
 
-    # --- US market hours: every 10 min, 7 PM - 2:50 AM IST (covers 9:30 AM - 4 PM ET in summer
-    # and winter). A US weekday session ends after midnight IST, so the late part runs Tue-Sat. ---
-    scheduler.add_job(
-        job_fetch_us,
-        _cron(minute="*/10", hour="19-23", day_of_week="mon-fri"),
-        id="us_stocks",
-        name="US Stock Prices",
-    )
-    scheduler.add_job(
-        job_fetch_us,
-        _cron(minute="*/10", hour="0-2", day_of_week="tue-sat"),
-        id="us_stocks_late",
-        name="US Stock Prices (after midnight IST)",
-    )
+    # --- Morning (7:00, every day) ---
+    add(job_news_cycle, _cron(hour="7", minute="0"), "news_morning", "News (morning)")
+    add(job_send_alerts, _cron(hour="7", minute="5"), "alerts", "Push alerts")
 
-    # --- Market indices: every 15 min during any market hours ---
-    scheduler.add_job(
-        job_fetch_indices,
-        IntervalTrigger(minutes=15),
-        id="indices",
-        name="Market Indices",
-    )
+    # --- Evening: official end-of-day files (18:45, retry 21:15) ---
+    add(job_nse_eod, _cron(hour="18,21", minute="45,15", day_of_week="mon-fri"), "nse_eod",
+        "NSE end-of-day prices")
+    add(job_fetch_bse, _cron(hour="18,21", minute="47,17", day_of_week="mon-fri"), "bse_stocks",
+        "BSE end-of-day prices")
+    add(job_fetch_ipos, _cron(hour="18", minute="50", day_of_week="mon-fri"), "ipos_evening",
+        "IPO list (evening)")
+    add(job_fetch_us_stock_list, _cron(hour="18", minute="52", day_of_week="mon-fri"), "us_stock_list",
+        "US stock list")
+    add(job_news_cycle, _cron(hour="18", minute="55", day_of_week="mon-fri"), "news_evening",
+        "News (evening)")
 
-    # --- News: every 15 min, 24/7 ---
-    scheduler.add_job(
-        job_fetch_news,
-        IntervalTrigger(minutes=15),
-        id="news",
-        name="News Feed",
-    )
+    # --- US session (8:15 PM, 11:00 PM, and just after the close at 2:40 AM IST) ---
+    add(job_us_window, _cron(hour="20,23", minute="15,0", day_of_week="mon-fri"), "us_stocks",
+        "US prices and indices")
+    add(job_news_cycle, _cron(hour="23", minute="3", day_of_week="mon-fri"), "news_night",
+        "News (night)")
+    add(job_us_window, _cron(hour="2", minute="40", day_of_week="tue-sat"), "us_stocks_late",
+        "US closing prices and indices")
+    # Daily upkeep in the same window
+    add(job_cleanup, _cron(hour="2", minute="45", day_of_week="tue-sat"), "cleanup", "Data cleanup")
+    add(job_fetch_fundamentals, _cron(hour="2", minute="46", day_of_week="tue-sat"), "fundamentals",
+        "Financial data")
+    add(job_backfill_price_history, _cron(hour="2", minute="47", day_of_week="tue-sat"), "price_history",
+        "Price history backfill")
 
-    # --- Sentiment: every 30 min, 24/7 (offset by 15 min from news) ---
-    scheduler.add_job(
-        job_sentiment,
-        _cron(minute="10,40"),
-        id="sentiment",
-        name="Sentiment Analysis",
-    )
+    # --- Weekends: news and IPOs four times a day ---
+    add(job_news_cycle, _cron(hour="8,13,18,22", minute="0", day_of_week="sat,sun"), "news_weekend",
+        "News (weekend)")
+    add(job_fetch_ipos, _cron(hour="13", minute="5", day_of_week="sat,sun"), "ipos_weekend",
+        "IPO list (weekend)")
 
-    # --- Stock Impact ML: every 30 min (offset by 5 min after sentiment) ---
-    scheduler.add_job(
-        job_stock_impact,
-        _cron(minute="20,50"),
-        id="stock_impact",
-        name="ML Stock Impact Analysis",
-    )
-
-    # --- Dividends: every 2 hours, 6 AM - 10 PM IST ---
-    scheduler.add_job(
-        job_fetch_dividends,
-        _cron(minute="0", hour="6,8,10,12,14,16,18,20,22"),
-        id="dividends",
-        name="Dividend Calendar",
-    )
-
-    # --- IPOs: every 4 hours ---
-    scheduler.add_job(
-        job_fetch_ipos,
-        _cron(minute="30", hour="6,10,14,18,22"),
-        id="ipos",
-        name="IPO Pipeline",
-    )
-
-    # --- US stock list: daily at 7 PM IST (before US market opens) ---
-    scheduler.add_job(
-        job_fetch_us_stock_list,
-        _cron(hour="19", minute="0"),
-        id="us_stock_list",
-        name="US Stock List (Daily)",
-    )
-
-    # --- Push alerts: daily at 6 AM IST ---
-    scheduler.add_job(
-        job_send_alerts,
-        _cron(hour="6", minute="0"),
-        id="alerts",
-        name="Push Notification Alerts",
-    )
-
-    # --- Cleanup: daily at 2 AM IST ---
-    scheduler.add_job(
-        job_cleanup,
-        _cron(hour="2", minute="0"),
-        id="cleanup",
-        name="Data Cleanup",
-    )
-
-    # --- Financial Fundamentals: daily at 4 AM IST ---
-    scheduler.add_job(
-        job_fetch_fundamentals,
-        _cron(hour="4", minute="0"),
-        id="fundamentals",
-        name="Financial Data Fetch",
-    )
-
-    # --- Price History Backfill: daily at 4:30 AM IST ---
-    scheduler.add_job(
-        job_backfill_price_history,
-        _cron(hour="4", minute="30"),
-        id="price_history",
-        name="Price History Backfill",
-    )
-
-    # --- News outcome measurement: daily at 5:30 PM IST (after market close) ---
-    scheduler.add_job(
-        job_news_outcomes,
-        _cron(hour="17", minute="30"),
-        id="news_outcomes",
-        name="News Outcome Measurement",
-    )
-
-    # --- Live watchlist tracking: every 15 min, Mon-Fri 9:15-15:30 IST ---
-    scheduler.add_job(
-        job_live_watch,
-        _cron(day_of_week="mon-fri", hour="9-15", minute="*/15"),
-        id="live_watch",
-        name="Live Watchlist Tracking",
-    )
+    # --- At start-up, only when something is behind ---
+    add(job_nse_eod, None, "nse_eod_startup", "NSE end-of-day catch-up", kwargs={"only_if_needed": True})
+    add(job_fetch_ipos, None, "ipos_startup", "IPO list at start-up")
 
     logger.info(f"Scheduler configured with {len(scheduler.get_jobs())} jobs")
     return scheduler

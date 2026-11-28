@@ -53,6 +53,12 @@ def build(args):
 
 
 async def main(args):
+    if not args.no_db:
+        from app.database import unreachable_reason
+        why = await unreachable_reason()
+        if why:     # fail fast instead of an hour of fitting that can't be saved
+            log.error(f"Database unreachable, nothing trained: {why}")
+            sys.exit(1)
     W, fund, res, graded = await asyncio.to_thread(build, args)
     m = res["metrics"]
     s = m["honest_stack"]

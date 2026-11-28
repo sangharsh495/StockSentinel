@@ -128,6 +128,12 @@ async def verdict_scorecard(results):
 
 
 async def main(args):
+    if not args.no_db:
+        from app.database import unreachable_reason
+        why = await unreachable_reason()
+        if why:     # fail fast instead of training for 20 minutes and then failing to save
+            log.error(f"Database unreachable, nothing trained: {why}")
+            sys.exit(1)
     results = await asyncio.to_thread(run_all, args.strategies, args.period, not args.no_ipo)
     if not args.no_cards:
         try:

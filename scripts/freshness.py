@@ -63,7 +63,18 @@ async def status():
 
 def main(args):
     now = datetime.now(timezone.utc)
-    models, jobs, data = asyncio.run(status())
+    try:
+        models, jobs, data = asyncio.run(status())
+    except Exception as e:
+        from app.database import explain_db_error
+        why = explain_db_error(e)
+        print(f"::error::Database unreachable: {why}")
+        if args.guard:          # can't tell, so let tonight's run try (it fails with the same reason)
+            if os.environ.get("GITHUB_OUTPUT"):
+                with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                    f.write("done=false\n")
+            return 0
+        return 1
     if args.guard:
         # Tonight's run counts as done if the report cards were trained after today's close.
         today_close = now.replace(hour=10, minute=0, second=0, microsecond=0)
