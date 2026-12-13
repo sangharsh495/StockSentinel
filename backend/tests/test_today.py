@@ -135,3 +135,33 @@ def test_guard_counts_last_nights_run_when_the_schedule_fires_next_morning():
     assert fri_run >= mod.latest_close(datetime(2026, 12, 12, 6, 0, tzinfo=utc))     # late Sat schedule: done
     assert fri_run >= mod.latest_close(datetime(2026, 12, 14, 9, 0, tzinfo=utc))     # Mon before close: done
     assert fri_run < mod.latest_close(datetime(2026, 12, 14, 13, 0, tzinfo=utc))     # Mon after close: train
+
+
+def test_unpublished_nse_day_is_retried_not_marked_holiday(monkeypatch, tmp_path):
+    import app.quant.market_data as md
+    today = pd.Timestamp.now(tz="Asia/Kolkata").tz_localize(None).normalize()
+    old_day = today - pd.Timedelta(days=60)
+    monkeypatch.setattr(md, "CACHE_FILE", str(tmp_path / "bhav.pkl"))
+    monkeypatch.setattr(md, "CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(md, "START", old_day - pd.Timedelta(days=1))
+
+    class R:
+        def __init__(self, code):
+            self.status_code, self.text = code, ""
+
+    class C:
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def get(self, url): return R(404)
+
+    monkeypatch.setattr(md.httpx, "Client", C)
+    assert md._fetch(C(), today) is None                       # recent 404: try again later
+    assert md._fetch(C(), old_day).empty                       # old 404: a holiday
+    # a recent day stored earlier as "no file" is looked at again
+    recent_day = pd.bdate_range(end=today - pd.Timedelta(days=1), periods=1)[0]   # latest weekday
+    pd.to_pickle({"rows": [], "done": {recent_day, old_day}}, md.CACHE_FILE)
+    seen = []
+    monkeypatch.setattr(md, "_fetch", lambda client, d: seen.append(d) or None)
+    md.update_market(pd.DatetimeIndex([]))
+    assert recent_day in seen and old_day not in seen

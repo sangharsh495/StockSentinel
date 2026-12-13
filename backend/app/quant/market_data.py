@@ -36,12 +36,18 @@ FIELDS = {"OPEN_PRICE": "Open", "HIGH_PRICE": "High", "LOW_PRICE": "Low", "CLOSE
           "DELIV_PER": "DelivPct"}
 
 
+RECHECK_DAYS = 14
+
+
 def _fetch(client: httpx.Client, day: pd.Timestamp) -> Optional[pd.DataFrame]:
     for attempt in range(3):
         try:
             r = client.get(URL.format(d=day.strftime("%d%m%Y")))
             if r.status_code == 404:
-                return pd.DataFrame()       # holiday / no file
+                # Missing: a holiday, or a recent day NSE hasn't published yet. Only an
+                # old day is remembered as "no trading"; a recent one is retried next run.
+                recent = day >= pd.Timestamp.now(tz="Asia/Kolkata").tz_localize(None).normalize() - pd.Timedelta(days=RECHECK_DAYS)
+                return None if recent else pd.DataFrame()
             if r.status_code == 200:
                 df = pd.read_csv(io.StringIO(r.text), skipinitialspace=True)
                 df.columns = [c.strip() for c in df.columns]
@@ -68,6 +74,11 @@ def update_market(dates: Iterable[pd.Timestamp], workers: int = 6) -> Dict[str, 
     """Download missing days, return wide frames {field: DataFrame(date x symbol)}."""
     have = pd.read_pickle(CACHE_FILE) if os.path.exists(CACHE_FILE) else {"rows": [], "done": set()}
     done = set(have["done"])
+    # Recent days saved as "no file" may simply have been fetched before NSE published
+    # them (a run during market hours): look again.
+    with_data = {pd.Timestamp(df["date"].iloc[0]) for df in have["rows"] if len(df)}
+    cutoff = pd.Timestamp.now(tz="Asia/Kolkata").tz_localize(None).normalize() - pd.Timedelta(days=RECHECK_DAYS)
+    done -= {d for d in done if d >= cutoff and d not in with_data}
     # NSE's own files decide which days exist: also try every weekday up to
     # today, so a lagging Yahoo calendar can't hide the latest session.
     # (Holidays simply return 404 and are remembered as empty.)
