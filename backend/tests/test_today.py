@@ -104,3 +104,34 @@ def test_saved_prices_must_include_the_latest_session():
     idx2 = pd.bdate_range("2026-11-02", "2026-11-06")
     fri = {"nifty": pd.DataFrame({"Close": range(len(idx2))}, index=idx2)}
     assert _cache_is_current(fri, sun)
+
+
+def test_an_unfinished_session_is_never_used(monkeypatch):
+    """A run during market hours must not keep today's half-day bar."""
+    from datetime import date
+    import app.quant.data as data
+    idx = pd.bdate_range("2026-12-07", "2026-12-11")
+    raw = {}
+    for f in ("Open", "High", "Low", "Close", "Volume"):
+        cols = pd.MultiIndex.from_product([[f], ["^NSEI", "^INDIAVIX"] + [data.yf_ticker(s) for s in ["AAA"]]])
+        raw[f] = pd.DataFrame(1.0, index=idx, columns=cols[0:0].append(cols)).droplevel(0, axis=1)
+    frame = pd.concat(raw, axis=1)
+    monkeypatch.setattr(data, "_download", lambda tickers, period: frame)
+    monkeypatch.setattr(data, "last_finished_session", lambda now=None: date(2026, 12, 10))
+    out = data.load_prices(["AAA"], use_cache=False)
+    assert out["nifty"].index.max().date() == date(2026, 12, 10)
+
+
+def test_guard_counts_last_nights_run_when_the_schedule_fires_next_morning():
+    import importlib.util
+    import os
+    from datetime import datetime, timezone
+    path = os.path.join(os.path.dirname(__file__), "..", "..", "scripts", "freshness.py")
+    spec = importlib.util.spec_from_file_location("freshness_script", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    utc = timezone.utc
+    fri_run = datetime(2026, 12, 11, 14, 0, tzinfo=utc)                 # Friday's run after the close
+    assert fri_run >= mod.latest_close(datetime(2026, 12, 12, 6, 0, tzinfo=utc))     # late Sat schedule: done
+    assert fri_run >= mod.latest_close(datetime(2026, 12, 14, 9, 0, tzinfo=utc))     # Mon before close: done
+    assert fri_run < mod.latest_close(datetime(2026, 12, 14, 13, 0, tzinfo=utc))     # Mon after close: train

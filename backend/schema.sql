@@ -315,3 +315,5 @@ CREATE TABLE IF NOT EXISTS live_watch (
 
 -- IPO details from investorgain (financials, sector, promoter holding) for the no-AI report
 ALTER TABLE ipos ADD COLUMN IF NOT EXISTS details JSONB;
+-- multi-model names ("multi_model:a+b+c") outgrew 40 characters and failed whole nightly saves
+ALTER TABLE quant_model_runs ALTER COLUMN model_type TYPE VARCHAR(120);

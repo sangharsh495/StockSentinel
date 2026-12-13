@@ -117,15 +117,18 @@ async def lifespan(app: FastAPI):
 # ---------------------------------------------------------------------------
 # FastAPI app
 # ---------------------------------------------------------------------------
+_SHOW_DOCS = settings.DEBUG and not settings.APP_API_KEY and not os.getenv("RENDER")
+
 app = FastAPI(
     title=settings.APP_NAME,
     version=settings.APP_VERSION,
     description="Personal stock intelligence API — India + US markets",
     lifespan=lifespan,
     # Interactive API docs list every endpoint (a map for attackers): only in local debug runs.
-    docs_url="/docs" if settings.DEBUG and not settings.APP_API_KEY else None,
-    redoc_url="/redoc" if settings.DEBUG and not settings.APP_API_KEY else None,
-    openapi_url="/openapi.json" if settings.DEBUG and not settings.APP_API_KEY else None,
+    # Render sets RENDER on its servers, so the docs stay hidden in production even if DEBUG is left on.
+    docs_url="/docs" if _SHOW_DOCS else None,
+    redoc_url="/redoc" if _SHOW_DOCS else None,
+    openapi_url="/openapi.json" if _SHOW_DOCS else None,
 )
 
 # CORS — only for browser origins listed in CORS_ORIGINS. The Android app is

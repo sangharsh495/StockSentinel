@@ -155,3 +155,19 @@ def test_docs_hidden_even_without_a_key(monkeypatch):
     c = TestClient(main.app)
     assert c.get("/docs").status_code == 404
     assert c.get("/openapi.json").status_code == 404
+
+
+def test_docs_hidden_on_render_even_with_debug(monkeypatch):
+    monkeypatch.delenv("APP_API_KEY", raising=False)
+    monkeypatch.setenv("DEBUG", "true")
+    monkeypatch.setenv("RENDER", "true")
+    import importlib
+    import app.config
+    import app.main
+    importlib.reload(app.config)
+    main = importlib.reload(app.main)
+    c = TestClient(main.app)
+    assert c.get("/docs").status_code == 404
+    monkeypatch.delenv("RENDER")
+    monkeypatch.delenv("DEBUG")
+    importlib.reload(app.config)

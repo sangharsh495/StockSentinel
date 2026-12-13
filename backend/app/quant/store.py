@@ -27,7 +27,7 @@ async def save_results(results: List[Dict]) -> None:
                     RETURNING id
                     """,
                     r["model_key"], r.get("strategy"), r.get("horizon_days"), r.get("description"),
-                    r.get("model_type"),
+                    (r.get("model_type") or "")[:120] or None,
                     date.fromisoformat(r["data_end"]) if r.get("data_end") else None,
                     bool(r.get("edge_verified")),
                     json.dumps(r.get("metrics")), json.dumps(r.get("backtest")), json.dumps(r.get("folds")),

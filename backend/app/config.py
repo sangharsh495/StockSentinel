@@ -34,6 +34,10 @@ class Settings:
     # Shared key the Android app sends in the X-API-Key header. When set,
     # every /api/* call without it is rejected (401). Set it in Render.
     APP_API_KEY: str = os.getenv("APP_API_KEY", "").strip()
+    # Optional: a GitHub token (fine-grained, this repo only, "Actions: read and write") lets the
+    # server start the nightly training on time; GitHub's own schedule runs many hours late.
+    GH_DISPATCH_TOKEN: str = os.getenv("GH_DISPATCH_TOKEN", "").strip()
+    GH_REPO: str = os.getenv("GH_REPO", "sangharsh495/StockSentinel").strip()
     # Comma-separated browser origins allowed to call the API. Empty = none
     # (the Android app doesn't need CORS).
     CORS_ORIGINS: list = [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]

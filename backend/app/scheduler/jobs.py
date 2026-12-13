@@ -307,6 +307,35 @@ def job_live_watch():
     _run_async(_run())
 
 
+async def dispatch_workflow(workflow: str, ref: str = "master") -> int:
+    """Start a GitHub Actions workflow now. Returns 1 if started, 0 if no token is set."""
+    import httpx
+    from app.config import settings
+    if not settings.GH_DISPATCH_TOKEN:
+        return 0
+    async with httpx.AsyncClient(timeout=30) as client:
+        r = await client.post(
+            f"https://api.github.com/repos/{settings.GH_REPO}/actions/workflows/{workflow}/dispatches",
+            headers={"Authorization": f"Bearer {settings.GH_DISPATCH_TOKEN}",
+                     "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"},
+            json={"ref": ref},
+        )
+    if r.status_code != 204:
+        raise RuntimeError(f"GitHub refused to start {workflow}: HTTP {r.status_code} {r.text[:200]}")
+    return 1
+
+
+def job_start_nightly_training():
+    """Start tonight's model training on GitHub right after the close data is out (needs GH_DISPATCH_TOKEN)."""
+    from app.config import settings
+    if not settings.GH_DISPATCH_TOKEN:      # nothing to do, and no reason to wake the database
+        return
+
+    async def _run():
+        await _log_job("nightly_dispatch", lambda: dispatch_workflow("train-quant.yml"))
+    _run_async(_run())
+
+
 def job_news_cycle():
     """News, then sentiment, then stock impact, back to back in one database wake-up."""
     job_fetch_news()
@@ -385,6 +414,10 @@ def create_scheduler() -> BackgroundScheduler:
         "US stock list")
     add(job_news_cycle, _cron(hour="18", minute="55", day_of_week="mon-fri"), "news_evening",
         "News (evening)")
+
+    # --- Start tonight's training on GitHub (its own schedule often runs 15+ hours late) ---
+    add(job_start_nightly_training, _cron(hour="19", minute="5", day_of_week="mon-fri"), "nightly_dispatch",
+        "Start nightly model training")
 
     # --- US session (8:15 PM, 11:00 PM, and just after the close at 2:40 AM IST) ---
     add(job_us_window, _cron(hour="20,23", minute="15,0", day_of_week="mon-fri"), "us_stocks",
