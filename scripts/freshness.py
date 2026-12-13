@@ -43,6 +43,16 @@ def last_weekday_close(now: datetime) -> datetime:
     return t
 
 
+def latest_close(now: datetime) -> datetime:
+    """The most recent weekday NSE close (10:00 UTC) at or before `now`."""
+    close = now.replace(hour=10, minute=0, second=0, microsecond=0)
+    if close > now:
+        close -= timedelta(days=1)
+    while close.weekday() >= 5:
+        close -= timedelta(days=1)
+    return close
+
+
 async def status():
     from app.database import close_pool, create_pool, fetch
 
@@ -76,10 +86,12 @@ def main(args):
             return 0
         return 1
     if args.guard:
-        # Tonight's run counts as done if the report cards were trained after today's close.
-        today_close = now.replace(hour=10, minute=0, second=0, microsecond=0)
+        # Done if the report cards were trained after the latest finished session's close
+        # (10:00 UTC on a weekday). A schedule that fires many hours late, next morning,
+        # then sees last night's run and does not retrain mid-session on the same data.
+        close = latest_close(now)
         t = models.get("stock_report_card")
-        done = t is not None and t >= today_close
+        done = t is not None and t >= close
         print(f"report cards last trained {t}; already done today: {done}")
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a") as f:

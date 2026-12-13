@@ -95,8 +95,10 @@ def load_prices(
     out["nifty"] = pd.DataFrame({f: raw[f][NIFTY_INDEX] for f in FIELDS})
     out["vix"] = raw["Close"][VIX_INDEX]
 
-    # Index is the trading calendar: keep only days the Nifty traded.
+    # Index is the trading calendar: keep only days the Nifty traded, and only finished
+    # sessions. A run during market hours otherwise saves today's half-day bar as if final.
     cal = out["nifty"]["Close"].dropna().index
+    cal = cal[cal.date <= last_finished_session()]
     for k in list(out):
         out[k] = out[k].reindex(cal)
 

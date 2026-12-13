@@ -99,6 +99,7 @@ async def update_news_outcomes(days_back: int = 45, max_pairs: int = 3000) -> in
             LEFT JOIN stocks s ON s.id = nsi.stock_id
             LEFT JOIN news_outcomes o ON o.news_id = nsi.news_id AND o.symbol = nsi.symbol
             WHERE n.published_at IS NOT NULL
+              AND s.id IS NOT NULL AND nsi.symbol NOT LIKE '^%'   -- real companies only, no indices or stray words
               AND n.published_at >= NOW() - ($1 || ' days')::interval
               AND n.published_at <= NOW() - INTERVAL '1 day'
               AND (o.news_id IS NULL OR o.abn_20d IS NULL)
